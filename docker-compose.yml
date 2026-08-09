@@ -1,0 +1,42 @@
+services:
+  redpanda:
+    image: redpandadata/redpanda:v24.2.7
+    container_name: redpanda
+    command:
+      - redpanda
+      - start
+      - --smp=1
+      - --memory=512M
+      - --overprovisioned
+      - --node-id=0
+      - --kafka-addr=PLAINTEXT://0.0.0.0:9092,OUTSIDE://0.0.0.0:19092
+      - --advertise-kafka-addr=PLAINTEXT://redpanda:9092,OUTSIDE://localhost:19092
+    ports:
+      - "19092:19092"   # доступ с хоста (kcat/дебаг) — сервисам внутри compose не нужен
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:\\s+true' || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  publisher:
+    build: ./publisher
+    container_name: publisher
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    depends_on:
+      redpanda:
+        condition: service_healthy
+
+  indexer:
+    build: ./indexer
+    container_name: indexer
+    ports:
+      - "8001:8000"
+    env_file:
+      - .env
+    depends_on:
+      redpanda:
+        condition: service_healthy
