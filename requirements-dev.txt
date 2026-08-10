@@ -1,0 +1,5 @@
+# Полный набор для локального прогона обоих наборов тестов.
+# Юнит-тесты импортируют код обоих сервисов напрямую.
+-r publisher/requirements.txt
+-r indexer/requirements.txt
+-r tests/requirements.txt
