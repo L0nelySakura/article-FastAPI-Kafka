@@ -4,18 +4,20 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, Field
 
 
+MAX_BODY_LENGTH = 200_000
+
+
 class ArticleCreate(BaseModel):
-    """Тело запроса POST /articles/."""
 
     title: str = Field(..., min_length=1, max_length=300)
-    body: str = Field(..., min_length=1)
+    body: str = Field(..., min_length=1, max_length=MAX_BODY_LENGTH)
     author: str = Field(..., min_length=1, max_length=200)
 
 
 class ArticleUpdate(BaseModel):
 
     title: str = Field(..., min_length=1, max_length=300)
-    body: str = Field(..., min_length=1)
+    body: str = Field(..., min_length=1, max_length=MAX_BODY_LENGTH)
     author: str = Field(..., min_length=1, max_length=200)
 
 
@@ -69,6 +71,7 @@ class OutboxStats(BaseModel):
 
     relay_running: bool
     pending: int
+    failed: int
     published: int
     last_error: str | None = None
 

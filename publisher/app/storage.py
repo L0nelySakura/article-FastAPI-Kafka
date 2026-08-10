@@ -19,29 +19,24 @@ CREATE TABLE IF NOT EXISTS articles (
     updated_at TEXT    NOT NULL
 );
 
--- Очередь на отправку, а не журнал: строка живёт только до ack от брокера,
--- дальше историю событий хранит сам топик. Поэтому таблица обычно пуста,
--- индекс поверх неё не нужен (id — алиас rowid, ORDER BY id идёт по
--- естественному порядку), и чистить её нечем и незачем.
---
--- AUTOINCREMENT здесь не косметика: без него SQLite переиспользует rowid
--- после удаления всех строк, счётчик пошёл бы по кругу, и упорядочивание
--- по id перестало бы гарантировать порядок событий.
 CREATE TABLE IF NOT EXISTS outbox (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     article_id TEXT    NOT NULL,
     payload    TEXT    NOT NULL,
-    created_at TEXT    NOT NULL
+    created_at TEXT    NOT NULL,
+    attempts   INTEGER NOT NULL DEFAULT 0,
+    failed_at  TEXT,
+    last_error TEXT
 );
 """
 
 
 class OutboxRecord(NamedTuple):
-    """Строка outbox в том виде, в котором её забирает релей."""
 
     id: int
     article_id: UUID
     payload: str
+    attempts: int
 
 
 def _row_to_article(row: aiosqlite.Row) -> Article:
@@ -57,22 +52,6 @@ def _row_to_article(row: aiosqlite.Row) -> Article:
 
 
 class ArticleStorage:
-    """Хранилище статей publisher-сервиса поверх SQLite (aiosqlite).
-
-    Реализует **transactional outbox**: статья и событие про неё пишутся
-    одной транзакцией. До этого publisher делал dual write (сначала запись
-    в БД, потом отправка в Kafka отдельным шагом) — падение процесса между
-    этими шагами оставляло статью, про которую события не было никогда,
-    и она молча не попадала в индекс. Теперь единственный способ, которым
-    статья может оказаться в БД, — вместе со строкой в outbox; дальше её
-    гарантированно заберёт OutboxRelay (см. outbox.py).
-
-    Держим одно соединение на процесс: sqlite всё равно сериализует запись,
-    а пул тут ничего не ускорит. asyncio.Lock защищает многошаговые
-    транзакции (read-modify-write при инкременте version) — без него два
-    конкурентных PUT по одному article_id могли бы прочитать одну и ту же
-    текущую версию до того, как первый успеет её перезаписать.
-    """
 
     def __init__(self, db_path: str) -> None:
         self._db_path = Path(db_path)
@@ -99,7 +78,7 @@ class ArticleStorage:
             raise RuntimeError("ArticleStorage.connect() не был вызван")
         return self._conn
 
-    # --- статьи ---------------------------------------------------------
+    # --- articles ---------------------------------------------------------
 
     async def get(self, article_id: UUID) -> Article | None:
         async with self._db.execute(
@@ -179,9 +158,6 @@ class ArticleStorage:
     # --- outbox ---------------------------------------------------------
 
     async def _enqueue_event(self, article: Article) -> None:
-        """Кладёт событие в outbox. Вызывается только внутри уже открытой
-        транзакции create/update — отдельно вызывать нельзя, потеряется
-        атомарность."""
         event = ArticlePublishedEvent.from_article(article)
         await self._db.execute(
             "INSERT INTO outbox (article_id, payload, created_at) VALUES (?, ?, ?)",
@@ -193,29 +169,63 @@ class ArticleStorage:
         )
 
     async def fetch_pending_events(self, limit: int) -> list[OutboxRecord]:
-        """Неотправленные события в порядке возникновения.
-
-        Порядок по id обязателен: события одной статьи должны попасть
-        в Kafka в порядке версий.
-        """
         async with self._db.execute(
-            "SELECT id, article_id, payload FROM outbox ORDER BY id LIMIT ?",
+            """
+            SELECT id, article_id, payload, attempts
+              FROM outbox
+             WHERE failed_at IS NULL
+             ORDER BY id
+             LIMIT ?
+            """,
             (limit,),
         ) as cursor:
             rows = await cursor.fetchall()
         return [
-            OutboxRecord(id=row["id"], article_id=UUID(row["article_id"]), payload=row["payload"])
+            OutboxRecord(
+                id=row["id"],
+                article_id=UUID(row["article_id"]),
+                payload=row["payload"],
+                attempts=row["attempts"],
+            )
             for row in rows
         ]
 
     async def delete_event(self, outbox_id: int) -> None:
-        """Убирает событие из очереди. Вызывается релеем только после ack
-        от брокера — до этого строка обязана остаться на месте."""
         async with self._lock:
             await self._db.execute("DELETE FROM outbox WHERE id = ?", (outbox_id,))
             await self._db.commit()
 
+    async def record_event_attempt(self, outbox_id: int, error: str) -> int:
+        async with self._lock:
+            await self._db.execute(
+                "UPDATE outbox SET attempts = attempts + 1, last_error = ? WHERE id = ?",
+                (error, outbox_id),
+            )
+            await self._db.commit()
+            async with self._db.execute(
+                "SELECT attempts FROM outbox WHERE id = ?", (outbox_id,)
+            ) as cursor:
+                row = await cursor.fetchone()
+        return row["attempts"] if row is not None else 0
+
+    async def mark_event_failed(self, outbox_id: int, error: str) -> None:
+        async with self._lock:
+            await self._db.execute(
+                "UPDATE outbox SET failed_at = ?, last_error = ? WHERE id = ?",
+                (datetime.now(timezone.utc).isoformat(), error, outbox_id),
+            )
+            await self._db.commit()
+
     async def count_pending_events(self) -> int:
-        async with self._db.execute("SELECT COUNT(*) AS n FROM outbox") as cursor:
+        async with self._db.execute(
+            "SELECT COUNT(*) AS n FROM outbox WHERE failed_at IS NULL"
+        ) as cursor:
+            row = await cursor.fetchone()
+        return row["n"]
+
+    async def count_failed_events(self) -> int:
+        async with self._db.execute(
+            "SELECT COUNT(*) AS n FROM outbox WHERE failed_at IS NOT NULL"
+        ) as cursor:
             row = await cursor.fetchone()
         return row["n"]

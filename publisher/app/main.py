@@ -1,14 +1,13 @@
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, Response, status
+from fastapi import FastAPI
 
 from .config import settings
-from .deps import get_outbox_relay
 from .kafka_producer import KafkaEventPublisher
-from .models import HealthResponse
 from .outbox import OutboxRelay
 from .routers.articles import router as articles_router
+from .routers.health import router as health_router
 from .service import ArticleService
 from .storage import ArticleStorage
 
@@ -34,7 +33,6 @@ async def lifespan(app: FastAPI):
 
     yield
 
-
     await relay.stop()
     await publisher.stop()
     await storage.close()
@@ -42,15 +40,4 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="publisher", lifespan=lifespan)
 app.include_router(articles_router)
-
-
-@app.get("/health", response_model=HealthResponse)
-async def health(
-    response: Response,
-    relay: OutboxRelay = Depends(get_outbox_relay),
-) -> HealthResponse:
-
-    stats = await relay.stats()
-    if not stats.relay_running:
-        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
-    return HealthResponse(status="ok" if stats.relay_running else "degraded", outbox=stats)
+app.include_router(health_router)

@@ -12,9 +12,8 @@ class Settings(BaseSettings):
     outbox_poll_interval_seconds: float = 2.0
 
     outbox_batch_size: int = 100
-
-    app_host: str = "0.0.0.0"
-    app_port: int = 8000
+    outbox_max_attempts: int = 5
+    outbox_pending_alert_threshold: int = 1000
 
 
 settings = Settings()
