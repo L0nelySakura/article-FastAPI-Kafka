@@ -13,11 +13,6 @@ class ArticleCreate(BaseModel):
 
 
 class ArticleUpdate(BaseModel):
-    """Тело запроса PUT /articles/{article_id}.
-
-    Правка — полная замена контента статьи; версия инкрементируется
-    сервером, клиент её не передаёт.
-    """
 
     title: str = Field(..., min_length=1, max_length=300)
     body: str = Field(..., min_length=1)
@@ -25,7 +20,6 @@ class ArticleUpdate(BaseModel):
 
 
 class Article(BaseModel):
-    """Доменная модель статьи, как она хранится в publisher."""
 
     article_id: UUID = Field(default_factory=uuid4)
     version: int = 1
@@ -37,7 +31,6 @@ class Article(BaseModel):
 
 
 class ArticleResponse(BaseModel):
-    """Тело ответа наружу — то, что видит клиент HTTP API."""
 
     article_id: UUID
     version: int
@@ -53,12 +46,6 @@ class ArticleResponse(BaseModel):
 
 
 class ArticlePublishedEvent(BaseModel):
-    """Доменное событие article.published.
-
-    Индексатор применяет его идемпотентно по ключу (article_id, version):
-    повторная доставка или доставка более старой версии не должна менять
-    состояние индекса.
-    """
 
     article_id: UUID
     version: int
@@ -66,3 +53,26 @@ class ArticlePublishedEvent(BaseModel):
     body: str
     author: str
     published_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+    @classmethod
+    def from_article(cls, article: Article) -> "ArticlePublishedEvent":
+        return cls(
+            article_id=article.article_id,
+            version=article.version,
+            title=article.title,
+            body=article.body,
+            author=article.author,
+        )
+
+
+class OutboxStats(BaseModel):
+
+    relay_running: bool
+    pending: int
+    published: int
+    last_error: str | None = None
+
+
+class HealthResponse(BaseModel):
+    status: str
+    outbox: OutboxStats
