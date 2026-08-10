@@ -53,6 +53,11 @@ async def test_query_packed_with_repeats_still_finds_the_article(indexer, publis
 
 
 async def test_publisher_health_exposes_dead_letter_counter(publisher):
-    body = (await publisher.get("/health")).json()
-    assert "failed" in body["outbox"]
-    assert body["outbox"]["failed"] == 0
+    """Счётчик отбраковки виден снаружи.
+
+    Конкретное значение не проверяем: том переживает перезапуски, и
+    отбракованное в прошлом прогоне событие осталось бы здесь навсегда.
+    """
+    outbox = (await publisher.get("/health")).json()["outbox"]
+    assert "failed" in outbox
+    assert isinstance(outbox["failed"], int) and outbox["failed"] >= 0

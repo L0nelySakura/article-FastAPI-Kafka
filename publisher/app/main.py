@@ -1,17 +1,18 @@
-import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
 from .config import settings
 from .kafka_producer import KafkaEventPublisher
+from .logging_config import setup_logging
 from .outbox import OutboxRelay
 from .routers.articles import router as articles_router
 from .routers.health import router as health_router
 from .service import ArticleService
 from .storage import ArticleStorage
 
-logging.basicConfig(level=logging.INFO)
+
+setup_logging()
 
 
 @asynccontextmanager
